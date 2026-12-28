@@ -40,6 +40,7 @@ func main() {
 		corsOrigins         = flag.String("cors-origins", envOr("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"), "Comma-separated allowed browser origins for safeLLMWeb")
 		cookieSecure        = flag.Bool("cookie-secure", envBool("COOKIE_SECURE", false), "Set Secure flag on session cookies (enable behind HTTPS)")
 		sessionTTL          = flag.Duration("session-ttl", 24*time.Hour, "Authenticated session lifetime")
+		maxUserChats        = flag.Int("max-user-concurrent-chats", auth.DefaultMaxConcurrentChatsPerUser, "Maximum simultaneous active chat/stream requests per user")
 		allowSelfRegister   = flag.Bool("allow-self-register", envBool("ALLOW_SELF_REGISTER", true), "Allow public POST /api/auth/register for standard user accounts")
 		bootstrapAdminUser  = flag.String("bootstrap-admin-user", envOr("BOOTSTRAP_ADMIN_USER", "admin"), "Initial admin username created if no admin exists")
 		bootstrapAdminPwFil = flag.String("bootstrap-admin-password-file", envOr("BOOTSTRAP_ADMIN_PASSWORD_FILE", ""), "Optional 0600 secret file with initial admin password")
@@ -88,11 +89,12 @@ func main() {
 	defer pgStore.Close()
 
 	authSvc, err := auth.NewService(auth.Config{
-		Store:             pgStore,
-		ChatClient:        chatClient,
-		MemoryClient:      memClient,
-		SessionTTL:        *sessionTTL,
-		AllowSelfRegister: *allowSelfRegister,
+		Store:                     pgStore,
+		ChatClient:                chatClient,
+		MemoryClient:              memClient,
+		SessionTTL:                *sessionTTL,
+		AllowSelfRegister:         *allowSelfRegister,
+		MaxConcurrentChatsPerUser: *maxUserChats,
 	})
 	if err != nil {
 		fatal("failed initializing auth service: %v", err)

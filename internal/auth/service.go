@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"safellm-gateway/internal/clients"
@@ -20,16 +21,20 @@ var (
 	ErrConflict          = errors.New("conflict")
 	ErrAccountDisabled   = errors.New("account disabled")
 	ErrRegisterDisabled  = errors.New("self-registration is disabled")
+	ErrTooManyRequests   = errors.New("too many concurrent chat requests")
 )
+
+const DefaultMaxConcurrentChatsPerUser = 3
 
 // Config configures the Auth + RBAC + BFF Gateway Service.
 type Config struct {
-	Store             store.Store
-	ChatClient        clients.ChatClient
-	MemoryClient      clients.MemoryClient
-	SessionTTL        time.Duration
-	PasswordIters     int
-	AllowSelfRegister bool
+	Store                     store.Store
+	ChatClient                clients.ChatClient
+	MemoryClient              clients.MemoryClient
+	SessionTTL                time.Duration
+	PasswordIters             int
+	AllowSelfRegister         bool
+	MaxConcurrentChatsPerUser int
 }
 
 // Service enforces authentication, per-user isolation, RBAC (user/admin),
@@ -41,6 +46,10 @@ type Service struct {
 	sessionTTL        time.Duration
 	passwordIters     int
 	allowSelfRegister bool
+
+	maxUserChats int
+	chatMu       sync.Mutex
+	activeChats  map[string]int
 }
 
 // NewService constructs a validated Auth + BFF Service.
@@ -60,6 +69,9 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.PasswordIters <= 0 {
 		cfg.PasswordIters = security.DefaultPBKDF2Iterations
 	}
+	if cfg.MaxConcurrentChatsPerUser <= 0 {
+		cfg.MaxConcurrentChatsPerUser = DefaultMaxConcurrentChatsPerUser
+	}
 	return &Service{
 		store:             cfg.Store,
 		chat:              cfg.ChatClient,
@@ -67,6 +79,8 @@ func NewService(cfg Config) (*Service, error) {
 		sessionTTL:        cfg.SessionTTL,
 		passwordIters:     cfg.PasswordIters,
 		allowSelfRegister: cfg.AllowSelfRegister,
+		maxUserChats:      cfg.MaxConcurrentChatsPerUser,
+		activeChats:       make(map[string]int),
 	}, nil
 }
 
@@ -235,6 +249,32 @@ type UserChatInput struct {
 	MaxTokens    int     `json:"max_tokens,omitempty"`
 }
 
+func (s *Service) acquireUserChatSlot(userID string) (func(), error) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+
+	cur := s.activeChats[userID]
+	if cur >= s.maxUserChats {
+		return nil, fmt.Errorf("%w: maximum %d concurrent questions allowed per user", ErrTooManyRequests, s.maxUserChats)
+	}
+	s.activeChats[userID] = cur + 1
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			s.chatMu.Lock()
+			defer s.chatMu.Unlock()
+			rem := s.activeChats[userID] - 1
+			if rem <= 0 {
+				delete(s.activeChats, userID)
+			} else {
+				s.activeChats[userID] = rem
+			}
+		})
+	}
+	return release, nil
+}
+
 func (s *Service) Chat(ctx context.Context, actor *store.User, in UserChatInput) (*clients.ChatResponse, error) {
 	if actor == nil {
 		return nil, ErrUnauthorized
@@ -248,6 +288,12 @@ func (s *Service) Chat(ctx context.Context, actor *store.User, in UserChatInput)
 			return nil, err
 		}
 	}
+	release, err := s.acquireUserChatSlot(actor.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	resp, err := s.chat.Chat(ctx, clients.ChatRequest{
 		UserID:       actor.ID, // Strictly from authenticated session!
 		SessionID:    in.SessionID,
@@ -280,7 +326,13 @@ func (s *Service) ChatStream(ctx context.Context, actor *store.User, in UserChat
 			return err
 		}
 	}
-	err := s.chat.ChatStream(ctx, clients.ChatRequest{
+	release, err := s.acquireUserChatSlot(actor.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	err = s.chat.ChatStream(ctx, clients.ChatRequest{
 		UserID:       actor.ID, // Strictly from authenticated session!
 		SessionID:    in.SessionID,
 		Message:      msg,

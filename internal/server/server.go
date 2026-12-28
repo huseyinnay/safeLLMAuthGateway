@@ -769,6 +769,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusNotFound, "resource not found")
 	case errors.Is(err, auth.ErrConflict):
 		writeJSONError(w, http.StatusConflict, "username already exists")
+	case errors.Is(err, auth.ErrTooManyRequests):
+		writeJSONError(w, http.StatusTooManyRequests, err.Error())
 	default:
 		writeJSONError(w, http.StatusBadGateway, "upstream or internal service error")
 	}

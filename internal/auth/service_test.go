@@ -182,20 +182,42 @@ func (m *memStore) Ping(_ context.Context) error { return nil }
 func (m *memStore) Close()                       {}
 
 type stubChatClient struct {
+	mu         sync.Mutex
 	lastUserID string
+	blockCh    chan struct{}
 }
 
 func (c *stubChatClient) Health(context.Context) error { return nil }
-func (c *stubChatClient) Chat(_ context.Context, req clients.ChatRequest) (*clients.ChatResponse, error) {
+func (c *stubChatClient) Chat(ctx context.Context, req clients.ChatRequest) (*clients.ChatResponse, error) {
+	c.mu.Lock()
 	c.lastUserID = req.UserID
+	ch := c.blockCh
+	c.mu.Unlock()
+	if ch != nil {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	return &clients.ChatResponse{
 		SessionID: "sess-1",
 		UserID:    req.UserID,
 		Answer:    "ok",
 	}, nil
 }
-func (c *stubChatClient) ChatStream(_ context.Context, req clients.ChatRequest, onChunk func([]byte) error) error {
+func (c *stubChatClient) ChatStream(ctx context.Context, req clients.ChatRequest, onChunk func([]byte) error) error {
+	c.mu.Lock()
 	c.lastUserID = req.UserID
+	ch := c.blockCh
+	c.mu.Unlock()
+	if ch != nil {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if onChunk != nil {
 		return onChunk([]byte("event: delta\ndata: {\"type\":\"delta\",\"delta\":\"ok\"}\n\n"))
 	}
@@ -318,5 +340,95 @@ func TestAuthRBACAndAuditLogs(t *testing.T) {
 	}
 	if _, err := svc.Authenticate(ctx, aliToken); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected Ali's session to be revoked, got %v", err)
+	}
+}
+
+func TestMaxThreeConcurrentChatsPerUser(t *testing.T) {
+	ctx := context.Background()
+	st := newMemStore()
+	block := make(chan struct{})
+	chatCli := &stubChatClient{blockCh: block}
+	memCli := &stubMemClient{}
+
+	svc, err := NewService(Config{
+		Store:                     st,
+		ChatClient:                chatCli,
+		MemoryClient:              memCli,
+		PasswordIters:             1000,
+		AllowSelfRegister:         true,
+		MaxConcurrentChatsPerUser: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ali, _, err := svc.Register(ctx, "ali_conc", "Ali", "AliPass123!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	veli, _, err := svc.Register(ctx, "veli_conc", "Veli", "VeliPass123!")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	// Launch 3 simultaneous streaming/chat requests for Ali
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = svc.ChatStream(ctx, ali, UserChatInput{Message: "Soru"}, nil)
+		}()
+	}
+
+	// Wait briefly until all 3 slots are acquired
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		svc.chatMu.Lock()
+		n := svc.activeChats[ali.ID]
+		svc.chatMu.Unlock()
+		if n == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for 3 active chats")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 4th concurrent request by Ali MUST fail with ErrTooManyRequests
+	if _, err := svc.Chat(ctx, ali, UserChatInput{Message: "4. Soru"}); !errors.Is(err, ErrTooManyRequests) {
+		t.Fatalf("expected 4th concurrent chat to fail with ErrTooManyRequests, got %v", err)
+	}
+	if err := svc.ChatStream(ctx, ali, UserChatInput{Message: "4. Stream"}, nil); !errors.Is(err, ErrTooManyRequests) {
+		t.Fatalf("expected 4th concurrent stream to fail with ErrTooManyRequests, got %v", err)
+	}
+
+	// Veli is NOT affected by Ali hitting Ali's 3-request limit!
+	veliCtx, cancel := context.WithCancel(ctx)
+	veliEntered := make(chan error, 1)
+	go func() {
+		veliEntered <- svc.ChatStream(veliCtx, veli, UserChatInput{Message: "Veli sorusu"}, nil)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	svc.chatMu.Lock()
+	veliActive := svc.activeChats[veli.ID]
+	svc.chatMu.Unlock()
+	if veliActive != 1 {
+		t.Fatalf("expected Veli to acquire slot independently, got active=%d", veliActive)
+	}
+	cancel()
+	<-veliEntered
+
+	// Release the 3 blocked requests for Ali -> Ali can immediately ask again!
+	close(block)
+	wg.Wait()
+
+	chatCli.mu.Lock()
+	chatCli.blockCh = nil
+	chatCli.mu.Unlock()
+
+	if _, err := svc.Chat(ctx, ali, UserChatInput{Message: "Slot açıldı"}); err != nil {
+		t.Fatalf("expected Ali to succeed after slots released, got %v", err)
 	}
 }
