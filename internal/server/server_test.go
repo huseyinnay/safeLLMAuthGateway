@@ -166,6 +166,13 @@ func (fakeChat) Health(context.Context) error { return nil }
 func (fakeChat) Chat(_ context.Context, r clients.ChatRequest) (*clients.ChatResponse, error) {
 	return &clients.ChatResponse{SessionID: "s1", UserID: r.UserID, Answer: "merhaba"}, nil
 }
+func (fakeChat) ChatStream(_ context.Context, _ clients.ChatRequest, onChunk func([]byte) error) error {
+	if onChunk != nil {
+		_ = onChunk([]byte("event: meta\ndata: {\"type\":\"meta\",\"session_id\":\"s1\"}\n\n"))
+		_ = onChunk([]byte("event: delta\ndata: {\"type\":\"delta\",\"delta\":\"merhaba\"}\n\n"))
+	}
+	return nil
+}
 func (fakeChat) ListSessions(_ context.Context, uid string, _ int) ([]clients.ChatSession, error) {
 	return []clients.ChatSession{{ID: "s1", UserID: uid, Title: "Test"}}, nil
 }
@@ -244,13 +251,24 @@ func TestGatewayHTTPAuthAndRBAC(t *testing.T) {
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &regResp)
 
-	// 3. Regular user can call /api/chat & /api/memories
+	// 3. Regular user can call /api/chat & /api/chat/stream & /api/memories
 	chatReq := httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewBufferString(`{"message":"Selam"}`))
 	chatReq.AddCookie(aliCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, chatReq)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("user /api/chat expected 200, got %d", rec.Code)
+	}
+
+	streamReq := httptest.NewRequest(http.MethodPost, "/api/chat/stream", bytes.NewBufferString(`{"message":"Selam stream"}`))
+	streamReq.AddCookie(aliCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, streamReq)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("user /api/chat/stream expected 200 SSE, got %d ct=%s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("event: delta")) {
+		t.Fatalf("expected SSE delta event in body, got %s", rec.Body.String())
 	}
 
 	// 4. Regular user blocked from /api/admin/users -> 403

@@ -194,6 +194,13 @@ func (c *stubChatClient) Chat(_ context.Context, req clients.ChatRequest) (*clie
 		Answer:    "ok",
 	}, nil
 }
+func (c *stubChatClient) ChatStream(_ context.Context, req clients.ChatRequest, onChunk func([]byte) error) error {
+	c.lastUserID = req.UserID
+	if onChunk != nil {
+		return onChunk([]byte("event: delta\ndata: {\"type\":\"delta\",\"delta\":\"ok\"}\n\n"))
+	}
+	return nil
+}
 func (c *stubChatClient) ListSessions(_ context.Context, userID string, _ int) ([]clients.ChatSession, error) {
 	c.lastUserID = userID
 	return []clients.ChatSession{{ID: "sess-1", UserID: userID, Title: "Hello"}}, nil

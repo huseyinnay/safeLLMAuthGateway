@@ -266,6 +266,38 @@ func (s *Service) Chat(ctx context.Context, actor *store.User, in UserChatInput)
 	return resp, nil
 }
 
+// ChatStream streams an SSE chat completion turn strictly scoped to the authenticated actor.ID.
+func (s *Service) ChatStream(ctx context.Context, actor *store.User, in UserChatInput, onChunk func([]byte) error) error {
+	if actor == nil {
+		return ErrUnauthorized
+	}
+	msg := strings.TrimSpace(in.Message)
+	if msg == "" {
+		return fmt.Errorf("%w: message is required", ErrInvalidInput)
+	}
+	if in.SessionID != "" {
+		if err := ValidateID("session_id", in.SessionID); err != nil {
+			return err
+		}
+	}
+	err := s.chat.ChatStream(ctx, clients.ChatRequest{
+		UserID:       actor.ID, // Strictly from authenticated session!
+		SessionID:    in.SessionID,
+		Message:      msg,
+		HistoryLimit: in.HistoryLimit,
+		MemoryLimit:  in.MemoryLimit,
+		Temperature:  in.Temperature,
+		MaxTokens:    in.MaxTokens,
+	}, onChunk)
+	if err != nil {
+		if errors.Is(err, clients.ErrUpstreamForbidden) {
+			return ErrForbidden
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *Service) ListMySessions(ctx context.Context, actor *store.User, limit int) ([]clients.ChatSession, error) {
 	if actor == nil {
 		return nil, ErrUnauthorized

@@ -44,9 +44,15 @@ curl -c cookies.txt -X POST http://127.0.0.1:8080/api/auth/register \
 
 ### 3. Sohbet Etme & Kendi Geçmişini / Hafızasını Görme (yalnızca kendi `user_id`'si)
 ```bash
+# Tek seferde JSON yanıt
 curl -b cookies.txt -X POST http://127.0.0.1:8080/api/chat \
   -H "Content-Type: application/json" \
   -d '{"message":"Merhaba, ben Ali. Go ile sistem programlıyorum."}'
+
+# Anlık kelime akışlı (SSE Streaming) yanıt — safeLLMWeb arayüzü için
+curl -N -b cookies.txt -X POST http://127.0.0.1:8080/api/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Bana 3 maddede sıfır-dış-ağ mimarisini anlat."}'
 
 curl -b cookies.txt http://127.0.0.1:8080/api/sessions
 curl -b cookies.txt http://127.0.0.1:8080/api/memories

@@ -81,6 +81,7 @@ func New(cfg Config) (*Server, error) {
 	// Authenticated user-scoped endpoints (user_id always comes from session cookie)
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
 	mux.HandleFunc("POST /api/chat", s.requireAuth(s.handleChat))
+	mux.HandleFunc("POST /api/chat/stream", s.requireAuth(s.handleChatStream))
 	mux.HandleFunc("GET /api/sessions", s.requireAuth(s.handleListMySessions))
 	mux.HandleFunc("GET /api/sessions/{session_id}/messages", s.requireAuth(s.handleListMySessionMessages))
 	mux.HandleFunc("DELETE /api/sessions/{session_id}", s.requireAuth(s.handleDeleteMySession))
@@ -363,6 +364,38 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
+	var req auth.UserChatInput
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+
+	flusher, canFlush := w.(http.Flusher)
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	defer cancel()
+
+	headersSent := false
+	err := s.cfg.Service.ChatStream(ctx, actorFromContext(r.Context()), req, func(chunk []byte) error {
+		if !headersSent {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.Header().Set("Connection", "keep-alive")
+			w.WriteHeader(http.StatusOK)
+			headersSent = true
+		}
+		if _, wErr := w.Write(chunk); wErr != nil {
+			return wErr
+		}
+		if canFlush {
+			flusher.Flush()
+		}
+		return nil
+	})
+	if err != nil && !headersSent {
+		writeServiceError(w, err)
+	}
 }
 
 func (s *Server) handleListMySessions(w http.ResponseWriter, r *http.Request) {

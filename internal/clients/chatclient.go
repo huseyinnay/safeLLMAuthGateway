@@ -74,6 +74,7 @@ type ChatMessage struct {
 type ChatClient interface {
 	Health(ctx context.Context) error
 	Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error)
+	ChatStream(ctx context.Context, req ChatRequest, onChunk func([]byte) error) error
 	ListSessions(ctx context.Context, userID string, limit int) ([]ChatSession, error)
 	ListSessionMessages(ctx context.Context, userID, sessionID string, limit int) ([]ChatMessage, error)
 	DeleteSession(ctx context.Context, userID, sessionID string) (int64, error)
@@ -159,6 +160,59 @@ func (c *UnixChatClient) Chat(ctx context.Context, chatReq ChatRequest) (*ChatRe
 		return nil, fmt.Errorf("chatclient: invalid chat JSON: %w", err)
 	}
 	return &out, nil
+}
+
+// ChatStream opens an SSE stream to safeLLMChatMemoryDatabase POST /v1/chat/stream over chat.sock
+// and immediately forwards raw SSE chunks to onChunk with zero buffering delay.
+func (c *UnixChatClient) ChatStream(ctx context.Context, chatReq ChatRequest, onChunk func([]byte) error) error {
+	payload, err := json.Marshal(chatReq)
+	if err != nil {
+		return err
+	}
+	defer security.Wipe(payload)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://chat.internal/v1/chat/stream", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	c.setAuth(req)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("chatclient: chat stream request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		return ErrUpstreamForbidden
+	default:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		return fmt.Errorf("chatclient: chat stream returned HTTP %d", resp.StatusCode)
+	}
+
+	buf := make([]byte, 4096)
+	defer security.Wipe(buf)
+
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 && onChunk != nil {
+			if err := onChunk(buf[:n]); err != nil {
+				return err
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("chatclient: stream read failed: %w", readErr)
+		}
+	}
 }
 
 func (c *UnixChatClient) ListSessions(ctx context.Context, userID string, limit int) ([]ChatSession, error) {
