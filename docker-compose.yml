@@ -1,0 +1,109 @@
+# safeLLMAuthGateway — Auth + RBAC (user/admin) + Audit Log + API Gateway (BFF)
+# - İçteki 3 servis (safeLLm, safeLLMMemoryDatabase, safeLLMChatMemoryDatabase) sıfır-dış-ağ ve
+#   yalnızca Unix Domain Socket olarak kalmaya devam eder.
+# - auth_db PostgreSQL yalnızca `internal: true` ağdadır; hosta port açmaz.
+# - auth-gateway yalnızca host loopback (`127.0.0.1:8080`) üzerinden safeLLMWeb arayüzüne HTTP API sunar.
+#
+# Başlatmak için:
+#   ./up.sh
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: safellm-auth-postgres
+    networks:
+      - auth_internal
+    environment:
+      POSTGRES_USER: "${DB_USER:-auth_user}"
+      POSTGRES_DB: "${DB_NAME:-auth_db}"
+      POSTGRES_PASSWORD_FILE: /run/secrets/auth_db_password
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --data-checksums"
+    secrets:
+      - auth_db_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-auth_user} -d ${DB_NAME:-auth_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  auth-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: safellm-auth-gateway:latest
+    container_name: safellm-auth-gateway
+    user: "${GATEWAY_UID:-65532}:${GATEWAY_GID:-65532}"
+    networks:
+      - auth_internal
+      - gateway_edge
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    secrets:
+      - auth_db_password
+      - bootstrap_admin_password
+      - chat_api_token
+      - memory_api_token
+    volumes:
+      - ${CHAT_SERVICE_DIR:-../safeLLMChatMemoryDatabase}/run/api:/run/chat-api
+      - ${MEMORY_SERVICE_DIR:-../safeLLMMemoryDatabase}/run/api:/run/memory-api
+    command:
+      - --listen=0.0.0.0:8080
+      - --allow-container-bind=true
+      - --chat-socket=/run/chat-api/chat.sock
+      - --chat-token-file=/run/secrets/chat_api_token
+      - --memory-socket=/run/memory-api/memory.sock
+      - --memory-token-file=/run/secrets/memory_api_token
+      - --db-host=postgres
+      - --db-port=5432
+      - --db-user=${DB_USER:-auth_user}
+      - --db-name=${DB_NAME:-auth_db}
+      - --db-password-file=/run/secrets/auth_db_password
+      - --bootstrap-admin-user=${BOOTSTRAP_ADMIN_USER:-admin}
+      - --bootstrap-admin-password-file=/run/secrets/bootstrap_admin_password
+      - --cors-origins=${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      - --cookie-secure=${COOKIE_SECURE:-false}
+    restart: unless-stopped
+
+secrets:
+  auth_db_password:
+    file: ./secrets/auth_db_password.txt
+  bootstrap_admin_password:
+    file: ./secrets/bootstrap_admin_password.txt
+  chat_api_token:
+    file: ${CHAT_SERVICE_DIR:-../safeLLMChatMemoryDatabase}/secrets/chat_api.token
+  memory_api_token:
+    file: ${MEMORY_SERVICE_DIR:-../safeLLMMemoryDatabase}/secrets/memory_api.token
+
+networks:
+  auth_internal:
+    driver: bridge
+    internal: true
+  gateway_edge:
+    driver: bridge
+
+volumes:
+  pgdata:
+    driver: local

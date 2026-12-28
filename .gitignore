@@ -1,0 +1,5 @@
+secrets/
+run/
+/gatewayd
+*.log
+.DS_Store
