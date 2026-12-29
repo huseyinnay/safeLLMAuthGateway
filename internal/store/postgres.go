@@ -64,6 +64,7 @@ type Store interface {
 	CountAdmins(ctx context.Context) (int64, error)
 	UpdateUserRole(ctx context.Context, userID, role string) error
 	UpdateUserActive(ctx context.Context, userID string, isActive bool) error
+	DeleteUser(ctx context.Context, userID string) error
 
 	CreateSession(ctx context.Context, s AuthSession) error
 	GetSessionWithUser(ctx context.Context, tokenHash string) (*AuthSession, *User, error)
@@ -257,6 +258,17 @@ func (s *PostgresStore) UpdateUserActive(ctx context.Context, userID string, isA
 	n, err := s.pool.Exec(ctx, `UPDATE users SET is_active = $1, updated_at = NOW() WHERE id = $2`, isActive, userID)
 	if err != nil {
 		return fmt.Errorf("store: update user active failed: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) DeleteUser(ctx context.Context, userID string) error {
+	n, err := s.pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	if err != nil {
+		return fmt.Errorf("store: delete user failed: %w", err)
 	}
 	if n == 0 {
 		return ErrNotFound

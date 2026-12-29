@@ -512,6 +512,82 @@ func (s *Service) AdminUpdateUserActive(ctx context.Context, actor *store.User, 
 	return s.store.AppendAuditLog(ctx, actor.ID, targetUserID, "admin_update_status", statusLabel)
 }
 
+// DeleteUserResult summarizes full KVKK/GDPR cascading user erasure across all 3 data stores.
+type DeleteUserResult struct {
+	UserID          string `json:"user_id"`
+	SessionsDeleted int64  `json:"chat_sessions_deleted"`
+	MemoriesDeleted int64  `json:"memories_deleted"`
+}
+
+// AdminDeleteUser performs full cascading KVKK/GDPR erasure for targetUserID:
+// 1. Disables account & revokes active auth_sessions immediately so no new writes can occur.
+// 2. Wipes all encrypted chat sessions & messages via chat.sock.
+// 3. Wipes all encrypted persistent memories via memory.sock.
+// 4. Permanently removes the user record from auth_db and records an immutable UUID audit log.
+func (s *Service) AdminDeleteUser(ctx context.Context, actor *store.User, targetUserID string) (*DeleteUserResult, error) {
+	if err := requireAdmin(actor); err != nil {
+		return nil, err
+	}
+	if err := ValidateID("user_id", targetUserID); err != nil {
+		return nil, err
+	}
+	if actor.ID == targetUserID {
+		return nil, fmt.Errorf("%w: admin cannot delete their own account", ErrInvalidInput)
+	}
+
+	target, err := s.store.GetUserByID(ctx, targetUserID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if target.Role == store.RoleAdmin && target.IsActive {
+		admins, err := s.store.CountAdmins(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if admins <= 1 {
+			return nil, fmt.Errorf("%w: cannot delete the last active admin", ErrInvalidInput)
+		}
+	}
+
+	// Lock out the account and revoke active cookies before cascading backend wipes.
+	_ = s.store.UpdateUserActive(ctx, targetUserID, false)
+	_ = s.store.DeleteUserSessions(ctx, targetUserID)
+
+	deletedChats, err := s.chat.DeleteUserSessions(ctx, targetUserID)
+	if err != nil {
+		return nil, fmt.Errorf("auth: failed wiping user chat history: %w", err)
+	}
+
+	deletedMems, err := s.mem.DeleteUserMemories(ctx, targetUserID)
+	if err != nil {
+		return nil, fmt.Errorf("auth: failed wiping user memories: %w", err)
+	}
+
+	if err := s.store.DeleteUser(ctx, targetUserID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
+	_ = s.store.AppendAuditLog(
+		ctx,
+		actor.ID,
+		targetUserID,
+		"admin_delete_user",
+		fmt.Sprintf("chats=%d,memories=%d", deletedChats, deletedMems),
+	)
+
+	return &DeleteUserResult{
+		UserID:          targetUserID,
+		SessionsDeleted: deletedChats,
+		MemoriesDeleted: deletedMems,
+	}, nil
+}
+
 func (s *Service) AdminListUserSessions(ctx context.Context, actor *store.User, targetUserID string, limit int) ([]clients.ChatSession, error) {
 	if err := requireAdmin(actor); err != nil {
 		return nil, err

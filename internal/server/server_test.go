@@ -106,6 +106,22 @@ func (f *fakeStore) UpdateUserActive(_ context.Context, id string, active bool) 
 	f.users[id] = u
 	return nil
 }
+func (f *fakeStore) DeleteUser(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok {
+		return store.ErrNotFound
+	}
+	delete(f.byName, u.Username)
+	delete(f.users, id)
+	for k, s := range f.sessions {
+		if s.UserID == id {
+			delete(f.sessions, k)
+		}
+	}
+	return nil
+}
 func (f *fakeStore) CreateSession(_ context.Context, s store.AuthSession) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -209,9 +225,11 @@ func TestGatewayHTTPAuthAndRBAC(t *testing.T) {
 	}
 
 	srv, err := New(Config{
-		Endpoint:       &netguard.EndpointSpec{Network: "tcp", Address: "127.0.0.1:8080"},
-		Service:        svc,
-		AllowedOrigins: []string{"http://localhost:5173"},
+		Endpoint:            &netguard.EndpointSpec{Network: "tcp", Address: "127.0.0.1:8080"},
+		Service:             svc,
+		AllowedOrigins:      []string{"http://localhost:5173"},
+		AuthRateLimitMax:    3,
+		AuthRateLimitWindow: time.Minute,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -321,5 +339,43 @@ func TestGatewayHTTPAuthAndRBAC(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &auditResp)
 	if auditResp.Count != 1 {
 		t.Fatalf("expected 1 audit log entry, got %d", auditResp.Count)
+	}
+
+	// 7. Admin full KVKK user deletion: DELETE /api/admin/users/{user_id}
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/admin/users/"+regResp.User.ID, nil)
+	delReq.AddCookie(adminCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, delReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/admin/users expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Ali's old session cookie must immediately return 401
+	meReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	meReq.AddCookie(aliCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, meReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("deleted user cookie expected 401, got %d", rec.Code)
+	}
+
+	// 8. Brute-force login rate limit: 3 wrong passwords -> 401; 4th attempt -> 429 + Retry-After
+	for i := 0; i < 3; i++ {
+		badLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login",
+			bytes.NewBufferString(`{"username":"admin","password":"WrongPassword!"}`))
+		badLogin.RemoteAddr = "127.0.0.1:55111"
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, badLogin)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d expected 401, got %d", i+1, rec.Code)
+		}
+	}
+	blockedLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login",
+		bytes.NewBufferString(`{"username":"admin","password":"AdminPass123!"}`))
+	blockedLogin.RemoteAddr = "127.0.0.1:55111"
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, blockedLogin)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 Too Many Requests with Retry-After, got %d", rec.Code)
 	}
 }

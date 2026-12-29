@@ -17,6 +17,7 @@ import (
 
 	"safellm-gateway/internal/auth"
 	"safellm-gateway/internal/netguard"
+	"safellm-gateway/internal/ratelimit"
 	"safellm-gateway/internal/security"
 	"safellm-gateway/internal/store"
 )
@@ -27,18 +28,21 @@ type ctxKeyActor struct{}
 
 // Config configures the Auth + RBAC + BFF Gateway HTTP server.
 type Config struct {
-	Endpoint       *netguard.EndpointSpec
-	Service        *auth.Service
-	AllowedOrigins []string
-	CookieSecure   bool
-	MaxRequestSize int64
-	RequestTimeout time.Duration
+	Endpoint            *netguard.EndpointSpec
+	Service             *auth.Service
+	AllowedOrigins      []string
+	CookieSecure        bool
+	MaxRequestSize      int64
+	RequestTimeout      time.Duration
+	AuthRateLimitMax    int           // Max failed logins / register attempts per window (default 10)
+	AuthRateLimitWindow time.Duration // Sliding window duration (default 1m)
 }
 
 // Server exposes the authenticated BFF HTTP API for safeLLMWeb.
 type Server struct {
 	cfg            Config
 	allowedOrigins map[string]bool
+	authLimiter    *ratelimit.Limiter
 	httpSrv        *http.Server
 	listener       net.Listener
 }
@@ -69,6 +73,10 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg:            cfg,
 		allowedOrigins: origins,
+		authLimiter: ratelimit.New(ratelimit.Config{
+			MaxAttempts: cfg.AuthRateLimitMax,
+			Window:      cfg.AuthRateLimitWindow,
+		}),
 	}
 
 	mux := http.NewServeMux()
@@ -95,6 +103,7 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
 	mux.HandleFunc("PATCH /api/admin/users/{user_id}/role", s.requireAdmin(s.handleAdminUpdateRole))
 	mux.HandleFunc("PATCH /api/admin/users/{user_id}/status", s.requireAdmin(s.handleAdminUpdateStatus))
+	mux.HandleFunc("DELETE /api/admin/users/{user_id}", s.requireAdmin(s.handleAdminDeleteUser))
 	mux.HandleFunc("GET /api/admin/users/{user_id}/sessions", s.requireAdmin(s.handleAdminListUserSessions))
 	mux.HandleFunc("GET /api/admin/users/{user_id}/sessions/{session_id}/messages", s.requireAdmin(s.handleAdminListUserSessionMessages))
 	mux.HandleFunc("DELETE /api/admin/users/{user_id}/sessions/{session_id}", s.requireAdmin(s.handleAdminDeleteUserSession))
@@ -288,6 +297,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	ipKey := "reg_ip:" + clientIP(r)
+	if ok, retryAfter := s.authLimiter.Allow(ipKey, time.Now()); !ok {
+		writeRateLimitError(w, retryAfter)
+		return
+	}
+
 	var body struct {
 		Username    string `json:"username"`
 		DisplayName string `json:"display_name"`
@@ -311,6 +326,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	ipKey := "login_ip:" + clientIP(r)
+	if ok, retryAfter := s.authLimiter.Check(ipKey, now); !ok {
+		writeRateLimitError(w, retryAfter)
+		return
+	}
+
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -319,15 +341,33 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	normUser := strings.ToLower(strings.TrimSpace(body.Username))
+	userKey := "login_user:" + normUser
+	if normUser != "" {
+		if ok, retryAfter := s.authLimiter.Check(userKey, now); !ok {
+			writeRateLimitError(w, retryAfter)
+			return
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
 	user, rawToken, err := s.cfg.Service.Login(ctx, body.Username, body.Password)
 	if err != nil {
+		if errors.Is(err, auth.ErrUnauthorized) {
+			s.authLimiter.RecordFailure(ipKey, time.Now())
+			if normUser != "" {
+				s.authLimiter.RecordFailure(userKey, time.Now())
+			}
+		}
 		writeServiceError(w, err)
 		return
 	}
 
+	if normUser != "" {
+		s.authLimiter.Reset(userKey)
+	}
 	s.setSessionCookie(w, rawToken)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user})
 }
@@ -605,6 +645,24 @@ func (s *Server) handleAdminUpdateStatus(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
+	targetUserID := r.PathValue("user_id")
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	res, err := s.cfg.Service.AdminDeleteUser(ctx, actorFromContext(r.Context()), targetUserID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":               true,
+		"user_id":               res.UserID,
+		"chat_sessions_deleted": res.SessionsDeleted,
+		"memories_deleted":      res.MemoriesDeleted,
+	})
+}
+
 func (s *Server) handleAdminListUserSessions(w http.ResponseWriter, r *http.Request) {
 	targetUserID := r.PathValue("user_id")
 	limit, ok := parseLimit(r, 50)
@@ -801,4 +859,24 @@ func writeJSONError(w http.ResponseWriter, code int, msg string) {
 			"code":    code,
 		},
 	})
+}
+
+func writeRateLimitError(w http.ResponseWriter, retryAfter time.Duration) {
+	secs := int(retryAfter.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeJSONError(w, http.StatusTooManyRequests, "too many authentication attempts; please wait before retrying")
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	if r.RemoteAddr != "" {
+		return r.RemoteAddr
+	}
+	return "local"
 }

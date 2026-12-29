@@ -41,6 +41,8 @@ func main() {
 		cookieSecure        = flag.Bool("cookie-secure", envBool("COOKIE_SECURE", false), "Set Secure flag on session cookies (enable behind HTTPS)")
 		sessionTTL          = flag.Duration("session-ttl", 24*time.Hour, "Authenticated session lifetime")
 		maxUserChats        = flag.Int("max-user-concurrent-chats", auth.DefaultMaxConcurrentChatsPerUser, "Maximum simultaneous active chat/stream requests per user")
+		authRateMax         = flag.Int("auth-rate-limit", 10, "Maximum failed login or register attempts per IP/username within window")
+		authRateWindow      = flag.Duration("auth-rate-window", time.Minute, "Sliding window duration for login/register brute-force protection")
 		allowSelfRegister   = flag.Bool("allow-self-register", envBool("ALLOW_SELF_REGISTER", true), "Allow public POST /api/auth/register for standard user accounts")
 		bootstrapAdminUser  = flag.String("bootstrap-admin-user", envOr("BOOTSTRAP_ADMIN_USER", "admin"), "Initial admin username created if no admin exists")
 		bootstrapAdminPwFil = flag.String("bootstrap-admin-password-file", envOr("BOOTSTRAP_ADMIN_PASSWORD_FILE", ""), "Optional 0600 secret file with initial admin password")
@@ -124,10 +126,12 @@ func main() {
 	}
 
 	srv, err := server.New(server.Config{
-		Endpoint:       endpoint,
-		Service:        authSvc,
-		AllowedOrigins: origins,
-		CookieSecure:   *cookieSecure,
+		Endpoint:            endpoint,
+		Service:             authSvc,
+		AllowedOrigins:      origins,
+		CookieSecure:        *cookieSecure,
+		AuthRateLimitMax:    *authRateMax,
+		AuthRateLimitWindow: *authRateWindow,
 	})
 	if err != nil {
 		fatal("failed initializing HTTP gateway server: %v", err)

@@ -73,4 +73,7 @@ curl -b admin_cookies.txt http://127.0.0.1:8080/api/admin/users/<USER_ID>/memori
 
 # Admin denetim kayıtlarını görüntüle
 curl -b admin_cookies.txt http://127.0.0.1:8080/api/admin/audit-logs
+
+# Kullanıcıyı tüm sistemden kademeli sil (KVKK: chat.sock + memory.sock + auth_db)
+curl -X DELETE -b admin_cookies.txt http://127.0.0.1:8080/api/admin/users/<USER_ID>
 ```

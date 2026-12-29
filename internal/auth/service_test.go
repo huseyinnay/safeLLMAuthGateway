@@ -110,6 +110,23 @@ func (m *memStore) UpdateUserActive(_ context.Context, userID string, isActive b
 	return nil
 }
 
+func (m *memStore) DeleteUser(_ context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	delete(m.byName, u.Username)
+	delete(m.users, userID)
+	for k, s := range m.sessions {
+		if s.UserID == userID {
+			delete(m.sessions, k)
+		}
+	}
+	return nil
+}
+
 func (m *memStore) CreateSession(_ context.Context, s store.AuthSession) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -340,6 +357,23 @@ func TestAuthRBACAndAuditLogs(t *testing.T) {
 	}
 	if _, err := svc.Authenticate(ctx, aliToken); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected Ali's session to be revoked, got %v", err)
+	}
+
+	// Admin cannot delete their own account
+	if _, err := svc.AdminDeleteUser(ctx, adminUser, adminUser.ID); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected self-delete to fail with ErrInvalidInput, got %v", err)
+	}
+
+	// Full KVKK cascading user deletion wipes chat + memory + auth_db and logs audit
+	delRes, err := svc.AdminDeleteUser(ctx, adminUser, ali.ID)
+	if err != nil {
+		t.Fatalf("AdminDeleteUser failed: %v", err)
+	}
+	if delRes.SessionsDeleted != 1 || delRes.MemoriesDeleted != 1 {
+		t.Fatalf("unexpected cascading delete counts: %+v", delRes)
+	}
+	if _, _, err := svc.Login(ctx, "ali", "AliPass123!"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected deleted user login to fail, got %v", err)
 	}
 }
 
