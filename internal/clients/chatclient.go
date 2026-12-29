@@ -33,7 +33,7 @@ type ChatRequest struct {
 	MaxTokens    int     `json:"max_tokens,omitempty"`
 }
 
-// Usage mirrors token usage reported by safeLLm.
+// Usage mirrors token usage reported by safeLLMEngine.
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens,omitempty"`
 	CompletionTokens int `json:"completion_tokens,omitempty"`

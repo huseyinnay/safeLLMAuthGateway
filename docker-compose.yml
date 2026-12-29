@@ -1,5 +1,5 @@
 # safeLLMAuthGateway — Auth + RBAC (user/admin) + Audit Log + API Gateway (BFF)
-# - İçteki 3 servis (safeLLm, safeLLMMemoryDatabase, safeLLMChatMemoryDatabase) sıfır-dış-ağ ve
+# - İçteki 3 servis (safeLLMEngine, safeLLMMemoryDatabase, safeLLMChatMemoryDatabase) sıfır-dış-ağ ve
 #   yalnızca Unix Domain Socket olarak kalmaya devam eder.
 # - auth_db PostgreSQL yalnızca `internal: true` ağdadır; hosta port açmaz.
 # - auth-gateway yalnızca host loopback (`127.0.0.1:8080`) üzerinden safeLLMWeb arayüzüne HTTP API sunar.

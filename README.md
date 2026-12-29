@@ -4,7 +4,7 @@
 
 ## 4 Katmanlı Mimari
 
-1. **`safeLLm`** (`api.sock`) — Sıfır-dış-ağ GGUF çıkarım motoru.
+1. **`safeLLMEngine`** (`api.sock`) — Sıfır-dış-ağ GGUF çıkarım motoru.
 2. **`safeLLMMemoryDatabase`** (`memory.sock`) — AES-256-GCM şifreli kalıcı kişi hafızası.
 3. **`safeLLMChatMemoryDatabase`** (`chat.sock`) — AES-256-GCM şifreli çok turlu sohbet geçmişi.
 4. **`safeLLMAuthGateway`** (`127.0.0.1:8080`) — Kullanıcı kaydı/girişi, `HttpOnly` oturum cookie'si, `user`/`admin` RBAC, admin denetim kaydı (`admin_audit_logs`) ve `safeLLMWeb` (TypeScript arayüzü) için BFF/Gateway.
@@ -19,7 +19,7 @@
 
 ## Başlatma
 
-Önce `safeLLm`, `safeLLMMemoryDatabase` ve `safeLLMChatMemoryDatabase` servislerinin çalıştığından emin olun, ardından:
+Önce `safeLLMEngine`, `safeLLMMemoryDatabase` ve `safeLLMChatMemoryDatabase` servislerinin çalıştığından emin olun, ardından:
 
 ```bash
 chmod +x ./up.sh
