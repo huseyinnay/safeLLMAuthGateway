@@ -66,9 +66,11 @@ services:
       - bootstrap_admin_password
       - chat_api_token
       - memory_api_token
+      - safellm_api_token
     volumes:
       - ${CHAT_SERVICE_DIR:-../safeLLMChatMemoryDatabase}/run/api:/run/chat-api
       - ${MEMORY_SERVICE_DIR:-../safeLLMMemoryDatabase}/run/api:/run/memory-api
+      - ${SAFELLM_DIR:-../safeLLMEngine}/run/api:/run/safellm-api
     command:
       - --listen=0.0.0.0:8080
       - --allow-container-bind=true
@@ -76,6 +78,8 @@ services:
       - --chat-token-file=/run/secrets/chat_api_token
       - --memory-socket=/run/memory-api/memory.sock
       - --memory-token-file=/run/secrets/memory_api_token
+      - --safellm-socket=/run/safellm-api/api.sock
+      - --safellm-token-file=/run/secrets/safellm_api_token
       - --db-host=postgres
       - --db-port=5432
       - --db-user=${DB_USER:-auth_user}
@@ -96,6 +100,8 @@ secrets:
     file: ${CHAT_SERVICE_DIR:-../safeLLMChatMemoryDatabase}/secrets/chat_api.token
   memory_api_token:
     file: ${MEMORY_SERVICE_DIR:-../safeLLMMemoryDatabase}/secrets/memory_api.token
+  safellm_api_token:
+    file: ${SAFELLM_DIR:-../safeLLMEngine}/deploy/api.token
 
 networks:
   auth_internal:

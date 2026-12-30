@@ -88,6 +88,7 @@ func New(cfg Config) (*Server, error) {
 
 	// Authenticated user-scoped endpoints (user_id always comes from session cookie)
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
+	mux.HandleFunc("GET /api/models", s.requireAuth(s.handleListModels))
 	mux.HandleFunc("POST /api/chat", s.requireAuth(s.handleChat))
 	mux.HandleFunc("POST /api/chat/stream", s.requireAuth(s.handleChatStream))
 	mux.HandleFunc("GET /api/sessions", s.requireAuth(s.handleListMySessions))
@@ -99,6 +100,7 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("DELETE /api/memories", s.requireAuth(s.handleDeleteAllMyMemories))
 
 	// Admin-only RBAC endpoints (role == 'admin', with immutable audit logging)
+	mux.HandleFunc("POST /api/admin/models/switch", s.requireAdmin(s.handleAdminSwitchModel))
 	mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleAdminListUsers))
 	mux.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
 	mux.HandleFunc("PATCH /api/admin/users/{user_id}/role", s.requireAdmin(s.handleAdminUpdateRole))
@@ -385,6 +387,37 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": actorFromContext(r.Context())})
+}
+
+func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	cat, err := s.cfg.Service.ListModels(ctx, actorFromContext(r.Context()))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cat)
+}
+
+func (s *Server) handleAdminSwitchModel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Model string `json:"model"`
+	}
+	if !s.decodeJSON(w, r, &body) {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	cat, err := s.cfg.Service.AdminSwitchModel(ctx, actorFromContext(r.Context()), body.Model)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, cat)
 }
 
 // --- Authenticated User Handlers ---

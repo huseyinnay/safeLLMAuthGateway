@@ -31,6 +31,7 @@ type Config struct {
 	Store                     store.Store
 	ChatClient                clients.ChatClient
 	MemoryClient              clients.MemoryClient
+	EngineClient              clients.EngineClient
 	SessionTTL                time.Duration
 	PasswordIters             int
 	AllowSelfRegister         bool
@@ -43,6 +44,7 @@ type Service struct {
 	store             store.Store
 	chat              clients.ChatClient
 	mem               clients.MemoryClient
+	engine            clients.EngineClient
 	sessionTTL        time.Duration
 	passwordIters     int
 	allowSelfRegister bool
@@ -76,6 +78,7 @@ func NewService(cfg Config) (*Service, error) {
 		store:             cfg.Store,
 		chat:              cfg.ChatClient,
 		mem:               cfg.MemoryClient,
+		engine:            cfg.EngineClient,
 		sessionTTL:        cfg.SessionTTL,
 		passwordIters:     cfg.PasswordIters,
 		allowSelfRegister: cfg.AllowSelfRegister,
@@ -414,6 +417,45 @@ func (s *Service) DeleteAllMyMemories(ctx context.Context, actor *store.User) (i
 		return 0, ErrUnauthorized
 	}
 	return s.mem.DeleteUserMemories(ctx, actor.ID)
+}
+
+// ListModels returns the local GGUF model catalog and active engine state for any authenticated user.
+func (s *Service) ListModels(ctx context.Context, actor *store.User) (*clients.ModelCatalog, error) {
+	if actor == nil {
+		return nil, ErrUnauthorized
+	}
+	if s.engine == nil {
+		return &clients.ModelCatalog{
+			EngineState: "ready",
+			CanSwitch:   false,
+			Models:      []clients.ModelInfo{},
+		}, nil
+	}
+	return s.engine.ListModels(ctx)
+}
+
+// AdminSwitchModel allows ONLY an admin to unload the active GGUF model and load a different verified GGUF model.
+func (s *Service) AdminSwitchModel(ctx context.Context, actor *store.User, filename string) (*clients.ModelCatalog, error) {
+	if err := requireAdmin(actor); err != nil {
+		return nil, err
+	}
+	if s.engine == nil {
+		return nil, fmt.Errorf("%w: engine control client not configured", ErrInvalidInput)
+	}
+	filename = strings.TrimSpace(filename)
+	if filename == "" || strings.Contains(filename, "/") || strings.Contains(filename, "\\") || strings.Contains(filename, "..") || !strings.HasSuffix(strings.ToLower(filename), ".gguf") {
+		return nil, fmt.Errorf("%w: invalid GGUF filename", ErrInvalidInput)
+	}
+
+	cat, err := s.engine.SwitchModel(ctx, filename)
+	if err != nil {
+		if errors.Is(err, clients.ErrSwitchConflict) {
+			return nil, ErrConflict
+		}
+		return nil, err
+	}
+	_ = s.store.AppendAuditLog(ctx, actor.ID, "system", "admin_switch_model", filename)
+	return cat, nil
 }
 
 // --- Admin-Only RBAC Operations (every privileged read/write emits an immutable audit log) ---

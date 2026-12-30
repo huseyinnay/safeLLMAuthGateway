@@ -32,6 +32,8 @@ func main() {
 		chatTokenFile       = flag.String("chat-token-file", envOr("CHAT_TOKEN_FILE", "/run/secrets/chat_api_token"), "Path to chat-service Bearer token secret file")
 		memorySocket        = flag.String("memory-socket", envOr("MEMORY_SOCKET", "/run/memory-api/memory.sock"), "Path to safeLLMMemoryDatabase Unix socket")
 		memoryTokenFile     = flag.String("memory-token-file", envOr("MEMORY_TOKEN_FILE", "/run/secrets/memory_api_token"), "Path to memory-service Bearer token secret file")
+		engineSocket        = flag.String("safellm-socket", envOr("SAFELLM_SOCKET", ""), "Optional path to safeLLMEngine api.sock for model catalog & admin hot-switching")
+		engineTokenFile     = flag.String("safellm-token-file", envOr("SAFELLM_TOKEN_FILE", ""), "Optional path to safeLLMEngine Bearer token secret file")
 		dbHost              = flag.String("db-host", envOr("DB_HOST", "postgres"), "Internal PostgreSQL host")
 		dbPort              = flag.String("db-port", envOr("DB_PORT", "5432"), "Internal PostgreSQL port")
 		dbUser              = flag.String("db-user", envOr("DB_USER", "auth_user"), "PostgreSQL username")
@@ -84,6 +86,21 @@ func main() {
 		fatal("failed initializing memory-service client: %v", err)
 	}
 
+	var engineClient clients.EngineClient
+	if *engineSocket != "" {
+		var engTok string
+		if *engineTokenFile != "" {
+			engTok, err = security.ReadSecretString(*engineTokenFile)
+			if err != nil {
+				fatal("failed loading safeLLMEngine API token: %v", err)
+			}
+		}
+		engineClient, err = clients.NewUnixEngineClient(*engineSocket, engTok, 15*time.Second)
+		if err != nil {
+			fatal("failed initializing safeLLMEngine client: %v", err)
+		}
+	}
+
 	pgStore, err := connectPostgresWithRetry(dsn, 30*time.Second)
 	if err != nil {
 		fatal("failed connecting to internal auth_db PostgreSQL: %v", err)
@@ -94,6 +111,7 @@ func main() {
 		Store:                     pgStore,
 		ChatClient:                chatClient,
 		MemoryClient:              memClient,
+		EngineClient:              engineClient,
 		SessionTTL:                *sessionTTL,
 		AllowSelfRegister:         *allowSelfRegister,
 		MaxConcurrentChatsPerUser: *maxUserChats,

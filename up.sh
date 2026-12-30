@@ -6,9 +6,17 @@ SECRETS_DIR="$ROOT_DIR/secrets"
 
 export CHAT_SERVICE_DIR="${CHAT_SERVICE_DIR:-$(cd "$ROOT_DIR/../safeLLMChatMemoryDatabase" && pwd)}"
 export MEMORY_SERVICE_DIR="${MEMORY_SERVICE_DIR:-$(cd "$ROOT_DIR/../safeLLMMemoryDatabase" && pwd)}"
+export SAFELLM_DIR="${SAFELLM_DIR:-$(cd "$ROOT_DIR/../safeLLMEngine" && pwd)}"
 
 CHAT_TOKEN="$CHAT_SERVICE_DIR/secrets/chat_api.token"
 MEMORY_TOKEN="$MEMORY_SERVICE_DIR/secrets/memory_api.token"
+SAFELLM_TOKEN="$SAFELLM_DIR/deploy/api.token"
+
+if [ ! -f "$SAFELLM_TOKEN" ]; then
+  echo "[safeLLMAuthGateway] HATA: safeLLMEngine API token bulunamadı: $SAFELLM_TOKEN" >&2
+  echo "[safeLLMAuthGateway] Önce safeLLMEngine servisini başlatın." >&2
+  exit 1
+fi
 
 if [ ! -f "$CHAT_TOKEN" ]; then
   echo "[safeLLMAuthGateway] HATA: chat API token bulunamadı: $CHAT_TOKEN" >&2
